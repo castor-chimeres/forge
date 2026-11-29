@@ -1,9 +1,9 @@
 # Product requirements — Castor & Chimères Forge (M0)
 
-**Status:** Draft for review. **Product:** independent agentic development forge. **First use:** Godot/GameDev; reusable beyond games.
+**Status:** Draft for review (M0 baseline; M1 hybrid extension proposed). **Product:** independent hybrid human/AI development forge. **First use:** Forge dogfooding proposed, then Godot/GameDev; reusable beyond games. See [M1 hybrid forge](architecture/m1-hybrid-forge.md).
 
 ## Problem
-We want to delegate useful development work to AI agents without losing reproducibility, engineering discipline, security, human control or the ability to improve the process. A prompt collection or a hard-coded six-agent swarm is not sufficient.
+We want humans and AI agents to collaborate on shared intentions, including supervised delegation, without losing reproducibility, engineering discipline, security, human control or the ability to improve the process. Human competence and collective resilience are forms of value. A prompt collection or a hard-coded six-agent swarm is not sufficient.
 
 ## Goals
 - G1: Rebuild the forge from versioned configuration and documented prerequisites (as code).
@@ -18,7 +18,7 @@ We want to delegate useful development work to AI agents without losing reproduc
 - Making Spec-Driven Development the sole workflow.
 
 ## Stakeholders
-Studio owner (approver/operator); agents (workers/reviewers); future collaborators (contributors). Human retains decision authority for risky or irreversible actions.
+Studio owner (collaborator/approver/operator); humans and agents (contributors, reviewers and mentors). Persistent and ephemeral agent identities are distinct from model and execution session. Humans retain decision authority for risky or irreversible actions.
 
 ## Functional requirements
 | ID | Requirement | Acceptance evidence |
@@ -36,6 +36,10 @@ Studio owner (approver/operator); agents (workers/reviewers); future collaborato
 | F-11 | Context governance | Minimal context, budget/trim/prune/compact with traceability |
 | F-12 | Governed skills lifecycle | Provenance, review, sandbox eval, promotion/rollback |
 | F-13 | PDCA loop | Recorded hypotheses, observations, decisions and improvements |
+| F-14 | Intent-centric work | Versioned intent, linked Work Items, contributions, explicit satisfaction criteria and observed outcomes |
+| F-15 | Hybrid collaboration and continuity | Stable actor identities, contextual and informal communication, individual WIP, checkpoint and handoff |
+| F-16 | Bounded multi-model routing | Policy-authorized model selection, local/remote constraints, escalation and independent verification |
+| F-17 | Human absorption and competence | Observed review/decision debt, interruptions, recovery effort and competence/resilience experiments |
 
 ## Key constraints
 - Everything feasible as code, including environment, contracts, profiles, policies and tests.
@@ -48,7 +52,7 @@ Studio owner (approver/operator); agents (workers/reviewers); future collaborato
 PRD, ADRs, agent instruction files, Golden Thread architecture, documentation checks. **Documentation is not enforcement.**
 
 ## M1 candidate vertical slice
-Run one low-risk Godot change through: TaskSpec -> Spec-Readiness -> scoped execution -> tests -> review -> EvidenceManifest -> human approval -> retrospective. Define schemas and enforcement before adding more agent roles.
+Dogfood one low-risk reversible Forge change, then repeat on Godot to retain the external project-profile acceptance test. Intent -> Work Item -> TaskSpec -> Spec-Readiness -> authorized scoped execution -> independent tests/review -> EvidenceManifest -> revision-bound human approval -> retrospective and satisfaction review. Define schemas and enforcement before adding more agent roles. See [M1 acceptance gaps and incremental lots](architecture/m1-hybrid-forge.md).
 
 ## Acceptance of M0
 All documents readable and internally linked; decisions classified as Accepted or Proposed; no claim that runtime controls exist before implementation; PR reviewed by a human.
