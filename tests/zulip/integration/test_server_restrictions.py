@@ -54,13 +54,25 @@ class Raw:
     def req(self, method: str, path: str, **params):
         enc = {k: (v if isinstance(v, str) else __import__("json").dumps(v)) for k, v in params.items()}
         url = f"{SITE}/api/v1/{path}"
-        r = self.s.get(url, params=enc, timeout=15) if method == "GET" else self.s.request(method, url, data=enc, timeout=15)
+        for _ in range(6):  # bounded: honour Zulip's per-user rate limit (429 = request not executed)
+            r = self.s.get(url, params=enc, timeout=15) if method == "GET" else self.s.request(method, url, data=enc, timeout=15)
+            if r.status_code != 429:
+                break
+            time.sleep(min(float(r.json().get("retry-after") or 1.0) + 0.5, 60.0))
         return r.status_code, r.json()
 
 
 def denied(resp) -> bool:
+    """A permission refusal. A rate-limit 429 is NOT a refusal: it would let a negative test pass falsely."""
     status, body = resp
+    assert status != 429 and body.get("code") != "RATE_LIMIT_HIT", "rate limited, inconclusive"
     return body.get("result") == "error" and 400 <= status < 500
+
+
+def no_content(resp) -> bool:
+    status, body = resp
+    assert status != 429, "rate limited, inconclusive"
+    return denied(resp) or (body.get("result") == "success" and body.get("messages") == [])
 
 
 def ok(resp) -> bool:
@@ -159,8 +171,11 @@ def test_private_channel_is_inaccessible_to_agents(castor, ids):
     s = ids["streams"]["forge-tests-prive"]
     visible = {x["stream_id"] for x in castor.req("GET", "streams")[1]["streams"]}
     assert s["stream_id"] not in visible
-    assert denied(castor.req("GET", "messages", anchor="newest", num_before=1, num_after=0,
-                             narrow=[{"operator": "channel", "operand": s["stream_id"]}]))
+    # Observed on 13.3: a narrow on an inaccessible channel is not an error, it returns
+    # success with NO message (existence is not revealed). Either outcome is a refusal of
+    # content; conclusive only once the owner has posted in the channel (EXP-001 §8).
+    assert no_content(castor.req("GET", "messages", anchor="newest", num_before=50, num_after=0,
+                                 narrow=[{"operator": "channel", "operand": s["stream_id"]}]))
     assert denied(castor.req("POST", "users/me/subscriptions", subscriptions=[{"name": "forge-tests-prive"}]))
     assert denied(castor.req("GET", f"streams/{s['stream_id']}/members"))
 
@@ -189,12 +204,14 @@ def test_reconciler_subscribes_to_no_channel(reconciler):
 def test_reconciler_capability_inventory(reconciler, ids):
     """Documents (does not endorse) what the admin token can do: see EXP-001 §residual limits."""
     sid = ids["streams"]["forge"]["stream_id"]
-    can_read_public = ok(reconciler.req("GET", "messages", anchor="newest", num_before=1, num_after=0,
-                                        narrow=[{"operator": "channel", "operand": sid}]))
+    r = reconciler.req("GET", "messages", anchor="newest", num_before=50, num_after=0,
+                       narrow=[{"operator": "channel", "operand": sid}])
+    can_read_public = f"{len(r[1].get('messages', []))} message(s) returned" if ok(r) else "refused"
     sees_private_metadata = "forge-tests-prive" in ids["streams"]
     prive = ids["streams"]["forge-tests-prive"]["stream_id"]
-    can_read_private = ok(reconciler.req("GET", "messages", anchor="newest", num_before=1, num_after=0,
-                                         narrow=[{"operator": "channel", "operand": prive}]))
+    r = reconciler.req("GET", "messages", anchor="newest", num_before=50, num_after=0,
+                       narrow=[{"operator": "channel", "operand": prive}])
+    can_read_private = f"{len(r[1].get('messages', []))} message(s) returned" if ok(r) else "refused"
     print(f"\nreconciler: read public content={can_read_public}, private metadata={sees_private_metadata}, "
           f"private content={can_read_private}")
     assert sees_private_metadata

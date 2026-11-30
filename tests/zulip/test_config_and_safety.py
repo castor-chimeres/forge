@@ -105,3 +105,42 @@ def test_gitignore_excludes_credentials():
     gi = (ROOT / ".gitignore").read_text()
     for pat in ("*.zuliprc", "zuliprc", ".env", "*.key"):
         assert pat in gi
+
+
+# ------------------------------------------------------------- rate limiting (HTTP 429)
+
+class _Resp:
+    def __init__(self, status, body):
+        self.status_code, self._body, self.headers = status, body, {}
+
+    def json(self):
+        return self._body
+
+
+def _transport(responses, sleeps):
+    import forge_zulip.client as zc
+    t = zc.HttpTransport.__new__(zc.HttpTransport)
+    t.site, t.timeout, t._sleep, t.rate_limit_waits = "https://zulip.localhost", 1, sleeps.append, 0
+    t._requests = __import__("requests")
+    seq = iter(responses)
+
+    class S:
+        def get(self, *a, **k):
+            return next(seq)
+        request = get
+    t.session = S()
+    return t
+
+
+def test_rate_limit_is_retried_with_retry_after_and_bounded():
+    limited = _Resp(429, {"result": "error", "code": "RATE_LIMIT_HIT", "retry-after": 2.0})
+    sleeps: list[float] = []
+    t = _transport([limited, limited, _Resp(200, {"result": "success"})], sleeps)
+    assert t("GET", "users", None) == (200, {"result": "success"})
+    assert sleeps == [2.5, 2.5]
+
+    sleeps = []
+    t = _transport([limited] * 20, sleeps)
+    status, body = t("POST", "messages", {"x": 1})
+    assert status == 429 and body["code"] == "RATE_LIMIT_HIT"  # reported, not swallowed
+    assert len(sleeps) <= t.MAX_RATE_LIMIT_RETRIES and sum(sleeps) <= t.MAX_RATE_LIMIT_WAIT

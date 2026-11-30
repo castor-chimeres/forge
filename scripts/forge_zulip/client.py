@@ -16,6 +16,7 @@ import configparser
 import json
 import os
 import stat
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -108,7 +109,14 @@ def _encode(params: dict[str, Any] | None) -> dict[str, str] | None:
 class HttpTransport:
     """requests-based transport with mandatory TLS verification."""
 
-    def __init__(self, creds: Credentials, ca_bundle: str | None = None, timeout: float = 15.0):
+    # Zulip rate-limits per user (HTTP 429 RATE_LIMIT_HIT, request NOT executed, so a
+    # retry is safe even for writes). Bounded: at most MAX_RATE_LIMIT_RETRIES waits
+    # and MAX_RATE_LIMIT_WAIT seconds in total, then the 429 is reported as is.
+    MAX_RATE_LIMIT_RETRIES = 5
+    MAX_RATE_LIMIT_WAIT = 90.0
+
+    def __init__(self, creds: Credentials, ca_bundle: str | None = None, timeout: float = 15.0,
+                 sleep: Callable[[float], None] = time.sleep):
         import requests  # local import keeps unit tests free of network deps
 
         self._requests = requests
@@ -126,8 +134,24 @@ class HttpTransport:
             self.verify = True  # system trust store; never False
         self.session.verify = self.verify
         self.timeout = timeout
+        self._sleep = sleep
+        self.rate_limit_waits = 0
 
     def __call__(self, method: str, path: str, params: dict[str, Any] | None) -> tuple[int, dict[str, Any]]:
+        waited = 0.0
+        for attempt in range(self.MAX_RATE_LIMIT_RETRIES + 1):
+            status, data, retry_after = self._send(method, path, params)
+            if status != 429 or attempt == self.MAX_RATE_LIMIT_RETRIES:
+                return status, data
+            delay = min(max(retry_after, 0.0) + 0.5, 60.0)
+            if waited + delay > self.MAX_RATE_LIMIT_WAIT:
+                return status, data
+            self._sleep(delay)
+            waited += delay
+            self.rate_limit_waits += 1
+        return status, data  # pragma: no cover
+
+    def _send(self, method: str, path: str, params: dict[str, Any] | None) -> tuple[int, dict[str, Any], float]:
         url = f"{self.site}/api/v1/{path}"
         enc = _encode(params)
         req = self._requests
@@ -150,7 +174,13 @@ class HttpTransport:
             data = r.json()
         except ValueError:
             data = {"result": "error", "msg": f"non-JSON response ({r.headers.get('content-type')})"}
-        return r.status_code, data
+        retry_after = 0.0
+        if r.status_code == 429:
+            try:
+                retry_after = float(data.get("retry-after") or r.headers.get("Retry-After") or 1.0)
+            except (TypeError, ValueError):
+                retry_after = 1.0
+        return r.status_code, data, retry_after
 
 
 # The only non-GET calls a read-only client may make, and only when explicitly
