@@ -16,7 +16,7 @@ identities:
     kind: human
     # Matched by role rather than email so that no personal address is versioned.
     match: {role: owner}
-    subscriptions: [atelier, forge, guildops-mmo, daily, signaux, forge-tests]
+    subscriptions: [atelier, forge, guildops-mmo, daily, signaux, forge-tests, forge-tests-prive]
 
   - id: forge-reconciler
     kind: automation

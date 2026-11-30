@@ -4,7 +4,7 @@ import pytest
 from forge_zulip import client as zc
 from forge_zulip import reconcile as rc
 
-MANAGED = ["atelier", "forge", "guildops-mmo", "daily", "signaux", "forge-tests"]
+MANAGED = ["atelier", "forge", "guildops-mmo", "daily", "signaux", "forge-tests", "forge-tests-prive"]
 
 
 def ro(fake):
@@ -34,7 +34,7 @@ def test_apply_creates_missing_channels_and_groups(desired, fake):
     rc.apply(rw(fake), desired)
     for name in MANAGED:
         s = fake.stream(name)
-        assert s["invite_only"] is False and s["is_web_public"] is False
+        assert s["invite_only"] is (name == "forge-tests-prive") and s["is_web_public"] is False
         assert s["can_send_message_group"] == fake.gid["role:members"]
     assert set(fake.subs[fake.stream("forge")["stream_id"]]) == {8, 21, 22}
     assert 20 not in fake.subs[fake.stream("forge")["stream_id"]]  # reconciler reads no conversation
@@ -164,3 +164,80 @@ def test_inventory_masks_human_emails(desired, fake):
     inv = rc.inventory(rc.observe(ro(fake), desired))
     owner = next(u for u in inv["users"] if u["user_id"] == 8)
     assert owner["email"] == "ow***@example.org"
+
+
+# ---------------------------------------------------------------- realm permissions (simulated)
+
+ADMIN_REALM = {"can_create_public_channel_group", "can_create_private_channel_group", "can_create_bots_group",
+               "can_create_write_only_bots_group", "can_add_subscribers_group"}
+OWNER_REALM = {"can_create_groups", "can_invite_users_group"}
+
+
+def ro_realm(fake):
+    return zc.Zulip(fake, read_only=True, allow_ephemeral_queue=True)
+
+
+def test_plan_without_realm_sends_no_non_get(desired, fake):
+    plan = rc.build_plan(desired, rc.observe(ro(fake), desired))
+    assert [c for c in fake.calls if c[0] != "GET"] == []
+    assert any(i.action == "realm permissions not checked" for i in plan.items)
+
+
+def test_read_only_client_refuses_register_unless_explicit(desired, fake):
+    with pytest.raises(zc.WriteForbidden):
+        rc.observe(ro(fake), desired, with_realm=True)
+    assert fake.queues == set()
+
+
+def test_realm_read_uses_only_a_transient_queue(desired, fake):
+    before = fake.snapshot()
+    plan = rc.build_plan(desired, rc.observe(ro_realm(fake), desired, with_realm=True))
+    assert fake.writes() == [] and fake.snapshot() == before
+    assert fake.ephemeral() == [("POST", "register"), ("DELETE", "events")]
+    assert fake.queues == set()  # queue deleted
+    assert {i.target.split(".")[1] for i in plan.of("permission") if i.action == "realm permission"} == ADMIN_REALM
+    assert {i.target.split(".")[1] for i in plan.of("manual")} == OWNER_REALM
+
+
+def test_realm_permissions_never_changed_without_flag(desired, fake):
+    before = dict(fake.realm)
+    rc.apply(rw(fake), desired)
+    assert fake.realm == before
+
+
+def test_admin_applies_realm_restrictions_but_not_owner_only(desired, fake):
+    rc.apply(rw(fake), desired, allow_permission_changes=True)
+    for k in ADMIN_REALM - {"can_create_bots_group", "can_create_write_only_bots_group"}:
+        assert fake.realm_names(k) == ["forge-humains", "role:administrators"], k
+    assert fake.realm_names("can_create_bots_group") == ["role:administrators"]
+    assert fake.realm_names("can_create_groups") == ["role:members"]  # owner-only, untouched by the admin bot
+    assert not any(p == "realm" and "can_create_groups" in (params or {}) for _, p, params in fake.calls)
+    plan = rc.build_plan(desired, rc.observe(ro_realm(fake), desired, with_realm=True))
+    assert plan.of("permission") == [] and {i.target for i in plan.of("manual")} == {f"realm.{k}" for k in OWNER_REALM}
+    assert plan.has_drift  # owner-only items keep drift visible until a human owner acts
+
+
+def test_owner_identity_can_apply_owner_only_settings(desired, fake):
+    rc.apply(rw(fake), desired, allow_permission_changes=True)
+    rc.apply(rw(fake.as_identity(8)), desired, allow_permission_changes=True)
+    for k in OWNER_REALM:
+        assert fake.realm_names(k) == ["forge-humains", "role:administrators"]
+    plan = rc.build_plan(desired, rc.observe(ro_realm(fake), desired, with_realm=True))
+    assert not plan.has_drift
+
+
+def test_created_groups_are_locked_not_owned_by_creator(desired, fake):
+    rc.apply(rw(fake), desired)
+    g = fake.group("forge-humains")
+    assert g["can_join_group"] == fake.gid["role:nobody"]
+    assert g["can_add_members_group"] == fake.gid["role:administrators"]
+    assert g["can_manage_group"] == fake.gid["role:administrators"]
+
+
+def test_private_test_channel_excludes_agents(desired, fake):
+    rc.apply(rw(fake), desired)
+    s = fake.stream("forge-tests-prive")
+    assert s["invite_only"] is True
+    assert fake.subs[s["stream_id"]] == {8}
+    assert s["can_subscribe_group"] == fake.gid["role:nobody"]
+    assert s["can_add_subscribers_group"] == fake.gid["role:administrators"]

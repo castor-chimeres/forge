@@ -7,6 +7,10 @@ Commands:
   apply      Show the plan, ask for confirmation, then create/add only.
   drift      Exit 2 if the server differs from the declaration (read-only).
 
+Realm permissions can only be read through POST /register, which allocates a
+transient event queue (deleted immediately, no persistent change). `plan` and
+`inventory` skip them unless --with-realm; `drift` and `apply` always read them.
+
 Exit codes: 0 ok, 1 error, 2 changes/drift, 3 precondition failed,
 4 unsupported server, 5 authentication failure.
 See docs/experiments/EXP-001.md for the runbook.
@@ -29,7 +33,8 @@ from forge_zulip import reconcile as rc  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def open_client(desired: cfg.Desired, args: argparse.Namespace, *, read_only: bool) -> zc.Zulip:
+def open_client(desired: cfg.Desired, args: argparse.Namespace, *, read_only: bool,
+                with_realm: bool = False) -> zc.Zulip:
     if args.credentials:
         path = Path(args.credentials)
     else:
@@ -39,7 +44,7 @@ def open_client(desired: cfg.Desired, args: argparse.Namespace, *, read_only: bo
     if creds.site.rstrip("/") != desired.url:
         raise zc.PreconditionFailed(f"credentials site {creds.site!r} differs from configured {desired.url!r}")
     transport = zc.HttpTransport(creds, ca_bundle=zc.resolve_ca_bundle(args.ca_bundle))
-    return zc.Zulip(transport, read_only=read_only)
+    return zc.Zulip(transport, read_only=read_only, allow_ephemeral_queue=with_realm)
 
 
 def confirm(args: argparse.Namespace) -> bool:
@@ -62,13 +67,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--allow-permission-changes", action="store_true",
                    help="also apply permission/access changes on existing resources")
     p.add_argument("--allow-partial", action="store_true", help="apply even if some items are blocked")
+    p.add_argument("--with-realm", action="store_true",
+                   help="also read realm permissions (transient event queue); implied by drift and apply")
     args = p.parse_args(argv)
 
     try:
         desired = cfg.load(args.config_dir)
+        with_realm = args.with_realm or args.command in ("drift", "apply")
         if args.command == "apply":
-            ro = open_client(desired, args, read_only=True)
-            plan = rc.build_plan(desired, rc.observe(ro, desired))
+            ro = open_client(desired, args, read_only=True, with_realm=True)
+            plan = rc.build_plan(desired, rc.observe(ro, desired, with_realm=True))
             print(rc.render(plan, read_only=True))
             pending = plan.changes or (args.allow_permission_changes and plan.of("permission"))
             if not pending:
@@ -83,8 +91,8 @@ def main(argv: list[str] | None = None) -> int:
             print(rc.render(after, read_only=False))
             return zc.EXIT_OK
 
-        api = open_client(desired, args, read_only=True)
-        obs = rc.observe(api, desired)
+        api = open_client(desired, args, read_only=True, with_realm=with_realm)
+        obs = rc.observe(api, desired, with_realm=with_realm)
         if args.command == "inventory":
             inv = rc.inventory(obs)
             print(json.dumps(inv, indent=2, ensure_ascii=False) if args.json

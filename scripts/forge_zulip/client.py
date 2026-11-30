@@ -153,20 +153,32 @@ class HttpTransport:
         return r.status_code, data
 
 
-class Zulip:
-    """Thin API wrapper. `read_only=True` forbids every non-GET call."""
+# The only non-GET calls a read-only client may make, and only when explicitly
+# enabled: Zulip exposes realm settings solely through POST /register, which
+# allocates a transient in-memory event queue; we delete it right away.
+EPHEMERAL_QUEUE_CALLS = {("POST", "register"), ("DELETE", "events")}
 
-    def __init__(self, transport: Transport, *, read_only: bool):
+
+class Zulip:
+    """Thin API wrapper. `read_only=True` forbids every non-GET call, except the
+    transient event-queue pair when `allow_ephemeral_queue=True`."""
+
+    def __init__(self, transport: Transport, *, read_only: bool, allow_ephemeral_queue: bool = False):
         self._t = transport
         self.read_only = read_only
+        self.allow_ephemeral_queue = allow_ephemeral_queue
         self.writes: list[tuple[str, str]] = []  # audit trail (method, path), no payloads
+        self.ephemeral: list[tuple[str, str]] = []
 
     def call(self, method: str, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         method = method.upper()
         if method != "GET":
-            if self.read_only:
+            if self.read_only and self.allow_ephemeral_queue and (method, path) in EPHEMERAL_QUEUE_CALLS:
+                self.ephemeral.append((method, path))
+            elif self.read_only:
                 raise WriteForbidden(f"refusing {method} /api/v1/{path}: client is read-only")
-            self.writes.append((method, path))
+            else:
+                self.writes.append((method, path))
         status, data = self._t(method, path, params)
         if status == 401 or data.get("code") in ("UNAUTHORIZED", "INVALID_API_KEY", "USER_DEACTIVATED", "REALM_DEACTIVATED"):
             raise AuthFailed(f"authentication failed ({data.get('code') or status}): check the zuliprc credentials")
@@ -182,6 +194,9 @@ class Zulip:
 
     def patch(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         return self.call("PATCH", path, params)
+
+    def delete(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        return self.call("DELETE", path, params)
 
 
 def resolve_ca_bundle(cli_value: str | None) -> str | None:

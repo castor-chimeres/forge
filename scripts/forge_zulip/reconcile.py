@@ -1,22 +1,25 @@
 """Observe -> diff -> plan -> (apply) for the Forge Zulip workspace (EXP-001).
 
 Invariants enforced here (tested in tests/zulip):
-- plan/drift/inventory run on a read-only client: no write can reach the server;
+- plan/drift/inventory run on a read-only client: no write can reach the server
+  (sole, explicit exception: the transient event queue needed to read realm
+  settings, see client.EPHEMERAL_QUEUE_CALLS);
 - apply only creates or adds; it never deletes, deactivates, unsubscribes or
   removes members;
-- permission/access differences on existing resources are never applied
-  silently: they are listed separately and require allow_permission_changes;
+- permission/access differences on existing resources and on the realm are never
+  applied silently: they are listed separately and require allow_permission_changes;
+- owner-only realm settings are reported as manual items, never attempted by a
+  non-owner identity;
 - every mechanism is gated by the feature level at which it was verified;
 - apply re-observes after writing and fails if the state did not converge.
 """
 from __future__ import annotations
 
-import json
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from .client import PreconditionFailed, Unsupported, Zulip
-from .config import BOT_TYPES, ROLES, Channel, Desired, Group, Identity
+from .config import BOT_TYPES, REALM_OWNER_ONLY_KEYS, ROLES, Channel, Desired, Group
 
 ROLE_NAMES = {v: k for k, v in ROLES.items()}
 
@@ -26,10 +29,19 @@ MECHANISMS = {
     "POST /channels/create": 417,
     "channel can_send_message_group": 333,
     "channel can_subscribe_group": 357,
-    "channel permission group settings (new/old updates)": 333,
     "user group can_manage_group": 283,
     "user group can_remove_members_group": 324,
+    "realm can_create_public_channel_group": 264,
+    "realm can_create_private_channel_group": 266,
+    "realm can_create_web_public_channel_group": 280,
+    "realm can_create_groups / can_manage_all_groups": 299,
+    "realm can_invite_users_group": 321,
+    "realm can_add_subscribers_group": 341,
+    "realm can_create_bots_group / can_create_write_only_bots_group": 344,
 }
+
+OWNER_ONLY_UI = ("set it as an organization owner in the web UI "
+                 "(Organization settings → Organization permissions), or run apply with owner credentials")
 
 
 # --------------------------------------------------------------------------- observe
@@ -42,19 +54,25 @@ class Observed:
     groups: dict[str, dict[str, Any]]           # by name
     group_names: dict[int, str]                  # id -> name
     channels: dict[str, dict[str, Any]]          # by name
+    realm: dict[str, dict[str, Any]] | None = None   # setting -> {"raw", "names"}; None if not read
 
 
-def _setting_name(raw: Any, names: dict[int, str]) -> str:
-    """Normalize a group-setting value (int or {direct_members, direct_subgroups})."""
+def setting_names(raw: Any, names: dict[int, str]) -> list[str]:
+    """Normalize a group-setting value (int or {direct_members, direct_subgroups})
+    into a sorted list of group names, plus "user:<id>" for direct members."""
     if isinstance(raw, int):
-        return names.get(raw, f"group#{raw}")
+        return [names.get(raw, f"group#{raw}")]
     if isinstance(raw, dict):
-        members = sorted(raw.get("direct_members", []))
-        subgroups = sorted(raw.get("direct_subgroups", []))
-        if not members and len(subgroups) == 1:
-            return names.get(subgroups[0], f"group#{subgroups[0]}")
-        return "custom:" + json.dumps({"members": members, "subgroups": [names.get(s, s) for s in subgroups]})
-    return f"unknown:{raw!r}"
+        out = [names.get(s, f"group#{s}") for s in raw.get("direct_subgroups", [])]
+        out += [f"user:{m}" for m in raw.get("direct_members", [])]
+        return sorted(out)
+    return [f"unknown:{raw!r}"]
+
+
+def show(v: list[str] | None) -> str:
+    if v is None:
+        return "unset"
+    return v[0] if len(v) == 1 else "[" + ", ".join(v) + "]"
 
 
 def check_feature_level(server: dict[str, Any], desired: Desired) -> None:
@@ -69,7 +87,23 @@ def check_feature_level(server: dict[str, Any], desired: Desired) -> None:
         raise Unsupported(f"server feature level {fl} lacks: {', '.join(missing)}")
 
 
-def observe(api: Zulip, desired: Desired) -> Observed:
+def observe_realm(api: Zulip, desired: Desired, names: dict[int, str]) -> dict[str, dict[str, Any]]:
+    reg = api.post("register", {"event_types": ["realm"], "fetch_event_types": ["realm"],
+                                "apply_markdown": False, "client_gravatar": False})
+    try:
+        out: dict[str, dict[str, Any]] = {}
+        for k in desired.realm_permissions:
+            raw = reg.get(f"realm_{k}")
+            if raw is None:
+                raise Unsupported(f"server does not expose realm setting {k!r}")
+            out[k] = {"raw": raw, "names": setting_names(raw, names)}
+        return out
+    finally:
+        if reg.get("queue_id"):
+            api.delete("events", {"queue_id": reg["queue_id"]})
+
+
+def observe(api: Zulip, desired: Desired, *, with_realm: bool = False) -> Observed:
     server = api.get("server_settings")
     check_feature_level(server, desired)
     realm_url = str(server.get("realm_url") or server.get("realm_uri", "")).rstrip("/")
@@ -85,6 +119,7 @@ def observe(api: Zulip, desired: Desired) -> Observed:
     names = {g["id"]: g["name"] for g in groups_raw}
     groups: dict[str, dict[str, Any]] = {}
     for g in groups_raw:
+        settings = {k: g[k] for k in g if k.startswith("can_")}
         groups[g["name"]] = {
             "id": g["id"],
             "description": g.get("description", ""),
@@ -92,8 +127,8 @@ def observe(api: Zulip, desired: Desired) -> Observed:
             "subgroups": sorted(g.get("direct_subgroup_ids", [])),
             "is_system_group": g.get("is_system_group", False),
             "deactivated": g.get("deactivated", False),
-            "settings_raw": {k: g[k] for k in g if k.startswith("can_")},
-            "settings": {k: _setting_name(g[k], names) for k in g if k.startswith("can_")},
+            "settings_raw": settings,
+            "settings": {k: setting_names(v, names) for k, v in settings.items()},
         }
 
     is_admin = me.get("role", 400) <= ROLES["administrator"]
@@ -104,6 +139,7 @@ def observe(api: Zulip, desired: Desired) -> Observed:
     channels: dict[str, dict[str, Any]] = {}
     for s in streams:
         subs = api.get(f"streams/{s['stream_id']}/members")["subscribers"]
+        settings = {k: s[k] for k in s if k.startswith("can_") and k.endswith("_group")}
         channels[s["name"]] = {
             "stream_id": s["stream_id"],
             "description": s.get("description", ""),
@@ -111,18 +147,22 @@ def observe(api: Zulip, desired: Desired) -> Observed:
             "is_web_public": s.get("is_web_public", False),
             "history_public_to_subscribers": s.get("history_public_to_subscribers", True),
             "is_archived": s.get("is_archived", False),
-            "settings_raw": {k: s[k] for k in s if k.startswith("can_") and k.endswith("_group")},
-            "settings": {k: _setting_name(s[k], names) for k in s if k.startswith("can_") and k.endswith("_group")},
+            "settings_raw": settings,
+            "settings": {k: setting_names(v, names) for k, v in settings.items()},
             "subscribers": sorted(subs),
         }
-    return Observed(server, me, users, groups, names, channels)
+    realm = observe_realm(api, desired, names) if with_realm and desired.realm_permissions else None
+    return Observed(server, me, users, groups, names, channels, realm)
 
 
 # --------------------------------------------------------------------------- plan
 
+CHANGE_CATEGORIES = ("create", "update", "membership", "subscription")
+
+
 @dataclass
 class Item:
-    category: str   # create | update | membership | subscription | permission | drift | blocked | info
+    category: str   # create | update | membership | subscription | permission | manual | drift | blocked | info
     action: str
     target: str
     detail: str = ""
@@ -139,11 +179,11 @@ class Plan:
 
     @property
     def changes(self) -> list[Item]:
-        return self.of("create", "update", "membership", "subscription")
+        return self.of(*CHANGE_CATEGORIES)
 
     @property
     def has_drift(self) -> bool:
-        return bool(self.of("create", "update", "membership", "subscription", "permission", "drift", "blocked"))
+        return bool(self.of(*CHANGE_CATEGORIES, "permission", "manual", "drift", "blocked"))
 
     def to_dict(self) -> dict[str, Any]:
         return {"header": self.header, "items": [asdict(i) for i in self.items]}
@@ -183,11 +223,8 @@ def resolve_identities(desired: Desired, obs: Observed) -> tuple[dict[str, dict[
     return resolved, items
 
 
-def _channel_create_item(c: Channel, subscribers: list[str]) -> Item:
-    perms = " ".join(f"{k}={v}" for k, v in sorted(c.permissions.items()))
-    return Item("create", "create channel", c.name,
-                f"private={c.access['invite_only']} web_public={c.access['is_web_public']} {perms} subscribers={subscribers}",
-                {"channel": c.name, "subscribers": subscribers})
+def _perms(perms: dict[str, list[str]]) -> str:
+    return " ".join(f"{k}={show(v)}" for k, v in sorted(perms.items()))
 
 
 def build_plan(desired: Desired, obs: Observed) -> Plan:
@@ -204,8 +241,7 @@ def build_plan(desired: Desired, obs: Observed) -> Plan:
         if unresolved:
             items.append(Item("info", "deferred members", g.name, f"unresolved identities {unresolved} (see blocked)"))
         if cur is None:
-            items.append(Item("create", "create group", g.name,
-                              f"members={want_members} " + " ".join(f"{k}={v}" for k, v in sorted(g.permissions.items())),
+            items.append(Item("create", "create group", g.name, f"members={want_members} {_perms(g.permissions)}",
                               {"group": g.name, "members": want_members}))
             continue
         if cur["is_system_group"]:
@@ -228,7 +264,26 @@ def build_plan(desired: Desired, obs: Observed) -> Plan:
         for k, v in sorted(g.permissions.items()):
             if cur["settings"].get(k) != v:
                 items.append(Item("permission", "group permission", f"{g.name}.{k}",
-                                  f"{cur['settings'].get(k)} -> {v}", {"group": g.name, "setting": k, "value": v}))
+                                  f"{show(cur['settings'].get(k))} -> {show(v)}",
+                                  {"group": g.name, "setting": k, "value": v}))
+
+    # Realm permissions
+    if desired.realm_permissions:
+        if obs.realm is None:
+            items.append(Item("info", "realm permissions not checked", "realm",
+                              "reading them needs a transient event queue; use --with-realm (make zulip-drift does)"))
+        else:
+            is_owner = obs.me.get("role") == ROLES["owner"]
+            for k, v in sorted(desired.realm_permissions.items()):
+                cur = obs.realm[k]["names"]
+                if cur == v:
+                    continue
+                if k in REALM_OWNER_ONLY_KEYS and not is_owner:
+                    items.append(Item("manual", "owner-only realm permission", f"realm.{k}",
+                                      f"{show(cur)} -> {show(v)}; {OWNER_ONLY_UI}", {"realm": True, "setting": k, "value": v}))
+                else:
+                    items.append(Item("permission", "realm permission", f"realm.{k}", f"{show(cur)} -> {show(v)}",
+                                      {"realm": True, "setting": k, "value": v}))
 
     # Channels
     subscribers_by_channel: dict[str, list[str]] = {}
@@ -242,7 +297,10 @@ def build_plan(desired: Desired, obs: Observed) -> Plan:
         cur = obs.channels.get(c.name)
         want_subs = subscribers_by_channel.get(c.name, [])
         if cur is None:
-            items.append(_channel_create_item(c, want_subs))
+            items.append(Item("create", "create channel", c.name,
+                              f"private={c.access['invite_only']} web_public={c.access['is_web_public']} "
+                              f"{_perms(c.permissions)} subscribers={want_subs}",
+                              {"channel": c.name, "subscribers": want_subs}))
             continue
         if cur["is_archived"]:
             items.append(Item("blocked", "archived channel", c.name, "unarchive manually (manage.py unarchive_channel) or rename"))
@@ -258,7 +316,8 @@ def build_plan(desired: Desired, obs: Observed) -> Plan:
         for k, v in sorted(c.permissions.items()):
             if cur["settings"].get(k) != v:
                 items.append(Item("permission", "channel permission", f"{c.name}.{k}",
-                                  f"{cur['settings'].get(k)} -> {v}", {"channel": c.name, "setting": k, "value": v}))
+                                  f"{show(cur['settings'].get(k))} -> {show(v)}",
+                                  {"channel": c.name, "setting": k, "value": v}))
         for ident_id in want_subs:
             if uid[ident_id] not in cur["subscribers"]:
                 items.append(Item("subscription", "subscribe", f"{ident_id} -> {c.name}", "",
@@ -291,15 +350,17 @@ def build_plan(desired: Desired, obs: Observed) -> Plan:
         "feature_level": obs.server.get("zulip_feature_level"),
         "acting_identity": me.get("email"),
         "acting_role": ROLE_NAMES.get(me.get("role"), me.get("role")),
+        "realm_permissions_checked": obs.realm is not None,
     }
     return Plan(header, items)
 
 
 SYMBOL = {"create": "+", "update": "~", "membership": "+", "subscription": "+", "permission": "!",
-          "drift": "≠", "blocked": "✗", "info": "·"}
+          "manual": "✋", "drift": "≠", "blocked": "✗", "info": "·"}
 SECTIONS = [
-    ("Changes applied by `apply`", ("create", "update", "membership", "subscription")),
+    ("Changes applied by `apply`", CHANGE_CATEGORIES),
     ("Permission/access changes — NOT applied without --allow-permission-changes", ("permission",)),
+    ("Manual — owner-only, outside the reconciler's authority", ("manual",)),
     ("Drift — reported, never auto-corrected", ("drift",)),
     ("Blocked — manual action required", ("blocked",)),
     ("Info", ("info",)),
@@ -311,7 +372,8 @@ def render(plan: Plan, *, read_only: bool) -> str:
     out = [f"Zulip plan — {h['server']} (Zulip {h['zulip_version']}, feature level {h['feature_level']})",
            f"Acting identity: {h['acting_identity']} ({h['acting_role']})"]
     if read_only:
-        out.append("Mode: read-only — no write was sent to the server.")
+        out.append("Mode: read-only — no write was sent to the server"
+                   + (" (realm settings read through a transient event queue, deleted)." if h.get("realm_permissions_checked") else "."))
     for title, cats in SECTIONS:
         its = plan.of(*cats)
         out.append(f"\n{title} ({len(its)}):")
@@ -319,26 +381,29 @@ def render(plan: Plan, *, read_only: bool) -> str:
             out.append("  (none)")
         for i in its:
             out.append(f"  {SYMBOL[i.category]} {i.action}: {i.target}" + (f" — {i.detail}" if i.detail else ""))
-    n = len(plan.changes)
-    out.append(f"\nSummary: {n} change(s), {len(plan.of('permission'))} permission change(s), "
-               f"{len(plan.of('drift'))} drift, {len(plan.of('blocked'))} blocked.")
+    out.append(f"\nSummary: {len(plan.changes)} change(s), {len(plan.of('permission'))} permission change(s), "
+               f"{len(plan.of('manual'))} manual, {len(plan.of('drift'))} drift, {len(plan.of('blocked'))} blocked.")
     return "\n".join(out)
 
 
 # --------------------------------------------------------------------------- apply
 
-def _group_id(api_obs: Observed, name: str) -> int:
-    for gname, g in api_obs.groups.items():
-        if gname == name:
-            return int(g["id"])
-    raise PreconditionFailed(f"group {name!r} not found on server")
+def group_value(obs: Observed, names: list[str]) -> int | dict[str, list[int]]:
+    """Desired group names -> Zulip group-setting value (id, or anonymous group)."""
+    ids = []
+    for n in names:
+        g = obs.groups.get(n)
+        if g is None:
+            raise PreconditionFailed(f"group {n!r} not found on server")
+        ids.append(int(g["id"]))
+    return ids[0] if len(ids) == 1 else {"direct_members": [], "direct_subgroups": sorted(ids)}
 
 
 def apply(api: Zulip, desired: Desired, *, allow_permission_changes: bool = False,
           allow_partial: bool = False, log=print) -> tuple[Plan, Plan]:
     if api.read_only:
         raise PreconditionFailed("apply requires a writable client")
-    obs = observe(api, desired)
+    obs = observe(api, desired, with_realm=True)
     if obs.me.get("role", 400) > ROLES["administrator"]:
         raise PreconditionFailed(f"acting identity {obs.me.get('email')} is not an organization administrator")
     plan = build_plan(desired, obs)
@@ -350,14 +415,14 @@ def apply(api: Zulip, desired: Desired, *, allow_permission_changes: bool = Fals
     groups = {g.name: g for g in desired.groups}
     channels = {c.name: c for c in desired.channels}
 
-    # 1. groups (so channels can reference them)
+    # 1. groups (channels and realm settings reference them)
     for it in plan.of("create"):
         if it.action == "create group":
             g: Group = groups[it.data["group"]]
             params: dict[str, Any] = {"name": g.name, "description": g.description,
                                       "members": [uid[m] for m in it.data["members"]]}
             for k, v in g.permissions.items():
-                params[k] = _group_id(obs, v)
+                params[k] = group_value(obs, v)
             api.post("user_groups/create", params)
             log(f"created group {g.name}")
     obs = observe(api, desired)
@@ -379,7 +444,7 @@ def apply(api: Zulip, desired: Desired, *, allow_permission_changes: bool = Fals
                       "subscribers": [uid[s] for s in it.data["subscribers"]], "announce": False,
                       **c.access}
             for k, v in c.permissions.items():
-                params[k] = _group_id(obs, v)
+                params[k] = group_value(obs, v)
             api.post("channels/create", params)
             log(f"created channel {c.name}")
     for it in plan.of("update"):
@@ -396,24 +461,27 @@ def apply(api: Zulip, desired: Desired, *, allow_permission_changes: bool = Fals
 
     # 4. permission changes, only on explicit request, guarded by "old" values
     if allow_permission_changes:
-        obs = observe(api, desired)
-        for it in plan.of("permission"):
+        obs = observe(api, desired, with_realm=True)
+        for it in build_plan(desired, obs).of("permission"):
             d = it.data
-            if "channel" in d:
+            if d.get("realm"):
+                api.patch("realm", {d["setting"]: {"new": group_value(obs, d["value"]),
+                                                   "old": obs.realm[d["setting"]]["raw"]}})
+            elif "channel" in d:
                 cur = obs.channels[d["channel"]]
                 if d["setting"] in ("invite_only", "is_web_public", "history_public_to_subscribers"):
                     key = "is_private" if d["setting"] == "invite_only" else d["setting"]
                     api.patch(f"streams/{cur['stream_id']}", {key: d["value"]})
                 else:
                     api.patch(f"streams/{cur['stream_id']}", {d["setting"]: {
-                        "new": _group_id(obs, d["value"]), "old": cur["settings_raw"][d["setting"]]}})
+                        "new": group_value(obs, d["value"]), "old": cur["settings_raw"][d["setting"]]}})
             else:
                 cur = obs.groups[d["group"]]
                 api.patch(f"user_groups/{cur['id']}", {d["setting"]: {
-                    "new": _group_id(obs, d["value"]), "old": cur["settings_raw"][d["setting"]]}})
+                    "new": group_value(obs, d["value"]), "old": cur["settings_raw"][d["setting"]]}})
             log(f"changed permission {it.target}: {it.detail}")
 
-    after = build_plan(desired, observe(api, desired))
+    after = build_plan(desired, observe(api, desired, with_realm=True))
     if after.changes:
         raise PreconditionFailed("state did not converge after apply: " +
                                  "; ".join(f"{i.action} {i.target}" for i in after.changes))
@@ -443,4 +511,5 @@ def inventory(obs: Observed) -> dict[str, Any]:
         } for u in sorted(obs.users, key=lambda u: u["user_id"])],
         "groups": {n: {k: v for k, v in g.items() if k != "settings_raw"} for n, g in sorted(obs.groups.items())},
         "channels": {n: {k: v for k, v in c.items() if k != "settings_raw"} for n, c in sorted(obs.channels.items())},
+        "realm_permissions": ({k: v["names"] for k, v in sorted(obs.realm.items())} if obs.realm is not None else "not read"),
     }

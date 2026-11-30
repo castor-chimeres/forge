@@ -36,6 +36,20 @@ GROUP_PERMISSION_KEYS = {
     "can_mention_group",
     "can_remove_members_group",
 }
+# Realm group settings managed by EXP-001 (verified on Zulip 13.3, zerver/views/realm.py).
+REALM_PERMISSION_KEYS = {
+    "can_create_public_channel_group",
+    "can_create_private_channel_group",
+    "can_create_web_public_channel_group",
+    "can_create_bots_group",
+    "can_create_write_only_bots_group",
+    "can_add_subscribers_group",
+    "can_create_groups",
+    "can_invite_users_group",
+    "can_manage_all_groups",
+}
+# PATCH /realm rejects these unless the acting user is an organization OWNER.
+REALM_OWNER_ONLY_KEYS = {"can_create_groups", "can_invite_users_group", "can_manage_all_groups"}
 IDENTITY_KINDS = {"human", "automation", "agent"}
 ROLES = {"owner": 100, "administrator": 200, "moderator": 300, "member": 400, "guest": 600}
 BOT_TYPES = {"generic": 1}
@@ -50,7 +64,7 @@ class Channel:
     name: str
     description: str
     access: dict[str, bool]
-    permissions: dict[str, str]
+    permissions: dict[str, list[str]]
 
 
 @dataclass
@@ -58,7 +72,7 @@ class Group:
     name: str
     description: str
     members: list[str]
-    permissions: dict[str, str]
+    permissions: dict[str, list[str]]
 
 
 @dataclass
@@ -82,6 +96,7 @@ class Desired:
     groups: list[Group]
     identities: list[Identity]
     permissions: dict[str, Any]
+    realm_permissions: dict[str, list[str]] = field(default_factory=dict)
 
     def identity(self, ident: str) -> Identity:
         for i in self.identities:
@@ -108,12 +123,17 @@ def _load(path: Path, kind: str) -> dict[str, Any]:
     return data
 
 
-def _check_permission_value(where: str, value: Any, group_names: set[str]) -> str:
-    if not isinstance(value, str):
-        raise ConfigError(f"{where}: permission value must be a group name, got {value!r}")
-    if value.startswith("role:") or value in group_names:
-        return value
-    raise ConfigError(f"{where}: unknown group {value!r} (use role:* or a group from groups.yaml)")
+def _check_permission_value(where: str, value: Any, group_names: set[str]) -> list[str]:
+    """A permission is one group name or a list of group names (union). Returns a sorted list."""
+    values = [value] if isinstance(value, str) else value
+    if not isinstance(values, list) or not values or not all(isinstance(v, str) for v in values):
+        raise ConfigError(f"{where}: permission value must be a group name or a list of group names, got {value!r}")
+    for v in values:
+        if not (v.startswith("role:") or v in group_names):
+            raise ConfigError(f"{where}: unknown group {v!r} (use role:* or a group from groups.yaml)")
+    if len(values) > 1 and any(v in ("role:everyone", "role:internet") for v in values):
+        raise ConfigError(f"{where}: role:everyone/role:internet cannot be combined")
+    return sorted(set(values))
 
 
 def load(config_dir: str | Path) -> Desired:
@@ -146,7 +166,7 @@ def load(config_dir: str | Path) -> Desired:
         for k, v in perms.items():
             if k not in CHANNEL_PERMISSION_KEYS:
                 raise ConfigError(f"channels.yaml: {name!r}: unsupported permission {k!r}")
-            _check_permission_value(f"channels.yaml:{name}.{k}", v, group_names)
+            perms[k] = _check_permission_value(f"channels.yaml:{name}.{k}", v, group_names)
         channels.append(Channel(name, c.get("description", ""), access, perms))
     unmanaged = list(ch.get("unmanaged_known", []))
     overlap = seen & set(unmanaged)
@@ -199,11 +219,17 @@ def load(config_dir: str | Path) -> Desired:
         for m in g.get("members", []):
             if m not in ids:
                 raise ConfigError(f"groups.yaml: {g['name']}: unknown identity {m!r}")
-        perms = g.get("permissions", {})
+        perms = dict(g.get("permissions", {}))
         for k, v in perms.items():
             if k not in GROUP_PERMISSION_KEYS:
                 raise ConfigError(f"groups.yaml: {g['name']}: unsupported permission {k!r}")
-            _check_permission_value(f"groups.yaml:{g['name']}.{k}", v, group_names)
+            perms[k] = _check_permission_value(f"groups.yaml:{g['name']}.{k}", v, group_names)
         groups.append(Group(g["name"], g.get("description", ""), list(g.get("members", [])), dict(perms)))
 
-    return Desired(org, channels, unmanaged, groups, identities, raw["permissions"])
+    realm: dict[str, list[str]] = {}
+    for k, v in (raw["permissions"].get("realm") or {}).items():
+        if k not in REALM_PERMISSION_KEYS:
+            raise ConfigError(f"permissions.yaml: unsupported realm permission {k!r}")
+        realm[k] = _check_permission_value(f"permissions.yaml:realm.{k}", v, group_names)
+
+    return Desired(org, channels, unmanaged, groups, identities, raw["permissions"], realm)

@@ -14,8 +14,11 @@ from forge_zulip import config as cfg
 
 
 def test_declared_configuration_is_valid(desired):
-    assert [c.name for c in desired.channels] == ["atelier", "forge", "guildops-mmo", "daily", "signaux", "forge-tests"]
-    assert all(not c.access["is_web_public"] and not c.access["invite_only"] for c in desired.channels)
+    names = [c.name for c in desired.channels]
+    assert names[:5] == ["atelier", "forge", "guildops-mmo", "daily", "signaux"]
+    assert set(names[5:]) == {"forge-tests", "forge-tests-prive"}
+    assert all(not c.access["is_web_public"] for c in desired.channels)
+    assert [c.name for c in desired.channels if c.access["invite_only"]] == ["forge-tests-prive"]
     agents = [i for i in desired.identities if i.kind == "agent"]
     assert {a.id for a in agents} == {"castor", "chimere"}
     assert len({a.credentials for a in agents}) == 2  # distinct credentials per identity

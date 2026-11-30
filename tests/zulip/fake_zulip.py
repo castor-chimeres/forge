@@ -11,6 +11,7 @@ import itertools
 import re
 from typing import Any
 
+OWNER_ONLY_REALM = {"can_create_groups", "can_invite_users_group", "can_manage_all_groups"}
 SYSTEM_GROUPS = ["role:nobody", "role:owners", "role:administrators", "role:moderators",
                  "role:fullmembers", "role:members", "role:everyone", "role:internet"]
 
@@ -27,6 +28,13 @@ class FakeZulip:
             self.groups[i] = {"id": i, "name": name, "description": "", "members": [], "direct_subgroup_ids": [],
                               "is_system_group": True, "deactivated": False, "can_manage_group": 9}
         self.gid = {g["name"]: g["id"] for g in self.groups.values()}
+        m, o = self.gid["role:members"], self.gid["role:owners"]
+        # Values observed at discovery on the live instance (2026-11-30).
+        self.realm = {"can_create_public_channel_group": m, "can_create_private_channel_group": m,
+                      "can_create_web_public_channel_group": o, "can_create_bots_group": m,
+                      "can_create_write_only_bots_group": m, "can_add_subscribers_group": m,
+                      "can_create_groups": m, "can_invite_users_group": m, "can_manage_all_groups": o}
+        self.queues: set[str] = set()
         self.users: dict[int, dict[str, Any]] = {
             8: {"user_id": 8, "full_name": "Owner", "email": "owner@example.org", "is_bot": False,
                 "bot_type": None, "role": 100, "is_active": True},
@@ -55,9 +63,17 @@ class FakeZulip:
     def add_stream(self, name: str, description: str, *, subscribers=(), invite_only=False,
                    permissions: dict[str, Any] | None = None) -> int:
         sid = next(self._ids)
+        g = self.gid
+        # Server defaults for every channel group setting (Stream.stream_permission_group_settings, 13.3).
+        defaults = {"can_add_subscribers_group": g["role:nobody"],
+                    "can_administer_channel_group": {"direct_members": [self.me_id], "direct_subgroups": []},
+                    "can_remove_subscribers_group": g["role:administrators"],
+                    "can_send_message_group": g["role:everyone"], "can_subscribe_group": g["role:nobody"],
+                    "can_move_messages_within_channel_group": g["role:nobody"],
+                    "can_resolve_topics_group": g["role:nobody"], "can_delete_any_message_group": g["role:nobody"]}
         self.streams[sid] = {"stream_id": sid, "name": name, "description": description, "invite_only": invite_only,
                              "is_web_public": False, "history_public_to_subscribers": True, "is_archived": False,
-                             **(permissions or {})}
+                             **defaults, **(permissions or {})}
         self.subs[sid] = set(subscribers)
         return sid
 
@@ -70,8 +86,20 @@ class FakeZulip:
     def snapshot(self) -> Any:
         return copy.deepcopy((self.users, self.groups, self.streams, self.subs, self.messages))
 
+    EPHEMERAL = {("POST", "register"), ("DELETE", "events")}
+
     def writes(self) -> list[tuple[str, str]]:
-        return [(m, p) for m, p, _ in self.calls if m != "GET"]
+        """Persistent writes (the transient event-queue pair is excluded, see ephemeral())."""
+        return [(m, p) for m, p, _ in self.calls if m != "GET" and (m, p) not in self.EPHEMERAL]
+
+    def ephemeral(self) -> list[tuple[str, str]]:
+        return [(m, p) for m, p, _ in self.calls if (m, p) in self.EPHEMERAL]
+
+    def realm_names(self, k: str) -> list[str]:
+        v = self.realm[k]
+        if isinstance(v, int):
+            return [self.groups[v]["name"]]
+        return sorted(self.groups[g]["name"] for g in v["direct_subgroups"])
 
     def as_identity(self, uid: int) -> "FakeZulip":
         clone = copy.copy(self)
@@ -107,6 +135,23 @@ class FakeZulip:
                     return 400, {"result": "error", "code": "BAD_REQUEST", "msg": "Invalid channel"}
                 msgs = [m for m in self.messages if m["stream_id"] == sid and (topic is None or m["subject"] == topic)]
                 return ok(messages=copy.deepcopy(msgs[-p["num_before"]:]))
+        if method == "POST" and path == "register":
+            qid = f"q{next(self._ids)}"
+            self.queues.add(qid)
+            return ok(queue_id=qid, **{f"realm_{k}": copy.deepcopy(v) for k, v in self.realm.items()})
+        if method == "DELETE" and path == "events":
+            self.queues.discard(p["queue_id"])
+            return ok()
+        if method == "PATCH" and path == "realm":
+            if self.users[self.me_id]["role"] > 200:
+                return 400, {"result": "error", "code": "BAD_REQUEST", "msg": "Must be an organization administrator"}
+            for k, v in p.items():
+                if k in OWNER_ONLY_REALM and self.users[self.me_id]["role"] != 100:
+                    return 400, {"result": "error", "code": "BAD_REQUEST", "msg": "Must be an organization owner"}
+                if v.get("old") != self.realm[k]:
+                    return 400, {"result": "error", "code": "EXPECTATION_MISMATCH", "msg": "old mismatch"}
+                self.realm[k] = v["new"]
+            return ok()
         if method == "POST":
             if path == "user_groups/create":
                 if any(g["name"] == p["name"] for g in self.groups.values()):
@@ -114,8 +159,14 @@ class FakeZulip:
                 gid = next(self._ids)
                 self.groups[gid] = {"id": gid, "name": p["name"], "description": p["description"],
                                     "members": list(p["members"]), "direct_subgroup_ids": [],
-                                    "is_system_group": False, "deactivated": False,
-                                    "can_manage_group": p.get("can_manage_group", self.gid["role:nobody"])}
+                                    "is_system_group": False, "deactivated": False}
+                creator = {"direct_members": [self.me_id], "direct_subgroups": []}
+                defaults = {"can_manage_group": creator, "can_add_members_group": creator,
+                            "can_join_group": self.gid["role:nobody"], "can_leave_group": self.gid["role:everyone"],
+                            "can_mention_group": self.gid["role:everyone"],
+                            "can_remove_members_group": self.gid["role:nobody"]}
+                for k, d in defaults.items():
+                    self.groups[gid][k] = p.get(k, d)
                 return ok(group_id=gid)
             if m := re.fullmatch(r"user_groups/(\d+)/members", path):
                 g = self.groups[int(m[1])]
