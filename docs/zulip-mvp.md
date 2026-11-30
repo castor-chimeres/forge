@@ -23,3 +23,5 @@ docker compose -p forge-zulip exec -u zulip zulip /home/zulip/deployments/curren
 ```
 
 Acceptance: successful init, containers running, browser login, create a private test channel and post a message, stop/start and verify message persists. Runtime validation pending on target Ubuntu; no claim of working deployment yet.
+
+Workspace configuration as code (channels, identities, groups, permissions), TLS hardening and agent identities: see [EXP-001](experiments/EXP-001.md).

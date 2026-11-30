@@ -1,0 +1,32 @@
+# EXP-001 — Permission policy.
+#
+# - Channel and group permissions are declared next to the resource
+#   (channels.yaml, groups.yaml) and applied only at creation.
+# - Any difference on an existing resource is drift, shown separately in the plan.
+#   It is applied only when the operator passes --allow-permission-changes, using
+#   Zulip's optimistic {"new", "old"} update so a concurrent change aborts the write.
+# - Realm-level permissions below are RECORDED ONLY (discovery, via read-only
+#   manage.py shell). The reconciler does not check them: reading realm settings
+#   through the API requires POST /register, which allocates a server-side event
+#   queue — incompatible with the "plan performs no write" invariant.
+#   `PATCH /realm` exists but was not exercised in this experiment.
+# - Identity roles are verified (expected_role in identities.yaml), never changed.
+apiVersion: forge.castor-chimeres/v1alpha1
+kind: ZulipPermissions
+
+policy:
+  apply_permission_changes_by_default: false
+  delete_resources: never
+
+realm_observed:
+  # Values observed at discovery. Candidates for tightening (agents are members
+  # and can therefore currently create channels/bots) — see EXP-001 PDCA.
+  can_create_public_channel_group: role:members
+  can_create_private_channel_group: role:members
+  can_create_web_public_channel_group: role:owners
+  can_create_bots_group: role:members
+  can_invite_users_group: role:members
+  can_create_groups: role:members
+  can_manage_all_groups: role:owners
+  can_add_subscribers_group: role:members
+  direct_message_permission_group: role:everyone

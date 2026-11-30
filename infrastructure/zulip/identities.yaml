@@ -1,0 +1,56 @@
+# EXP-001 — Identities. An identity is a stable actor; it is NOT a model,
+# a session or an authorization (mandate). The model driving an agent identity
+# can change without changing the identity; credentials belong to the identity;
+# permissions come from roles/groups (permissions.yaml, groups.yaml).
+#
+# Bots are created manually through the officially documented UI
+# (docs/experiments/EXP-001.md, "Bootstrap"), then ADOPTED here: the reconciler
+# verifies existence/type/role and manages their subscriptions and groups.
+# `POST /api/v1/bots` exists server-side but is not part of Zulip's documented
+# API on 13.3, so it is deliberately not used.
+apiVersion: forge.castor-chimeres/v1alpha1
+kind: ZulipIdentities
+
+identities:
+  - id: owner
+    kind: human
+    # Matched by role rather than email so that no personal address is versioned.
+    match: {role: owner}
+    subscriptions: [atelier, forge, guildops-mmo, daily, signaux, forge-tests]
+
+  - id: forge-reconciler
+    kind: automation
+    match: {bot_short_name: forge-reconciler}  # email forge-reconciler-bot@<realm host>
+    full_name: Forge Reconciler
+    bot_type: generic
+    expected_role: administrator
+    credentials: forge-reconciler.zuliprc
+    subscriptions: []                          # administration only, reads no conversation
+    profile:
+      purpose: Applique la configuration déclarative de l'espace. Jamais utilisé par un agent conversationnel.
+
+  - id: castor
+    kind: agent
+    match: {bot_short_name: castor}            # email castor-bot@<realm host>
+    full_name: Castor
+    bot_type: generic
+    expected_role: member
+    credentials: castor.zuliprc
+    subscriptions: [atelier, forge, daily, signaux, forge-tests]
+    profile:
+      collaboration: Contributeur persistant ; propose, construit, documente. Signale les blocages dans « signaux ».
+      persistence: persistent
+      model: not-bound   # the model is chosen per session, outside the identity
+
+  - id: chimere
+    kind: agent
+    match: {bot_short_name: chimere}           # email chimere-bot@<realm host>
+    full_name: Chimère
+    bot_type: generic
+    expected_role: member
+    credentials: chimere.zuliprc
+    subscriptions: [atelier, forge, daily, signaux, forge-tests]
+    profile:
+      collaboration: Relecteur persistant ; questionne, vérifie, contre-propose.
+      persistence: persistent
+      model: not-bound

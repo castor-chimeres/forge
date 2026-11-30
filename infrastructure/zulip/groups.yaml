@@ -1,0 +1,16 @@
+# EXP-001 — User groups. Membership is additive: missing members are added,
+# extra members are reported as drift and never removed automatically.
+apiVersion: forge.castor-chimeres/v1alpha1
+kind: ZulipGroups
+
+groups:
+  - name: forge-humains
+    description: Humains contributeurs de la Forge.
+    members: [owner]
+    permissions:
+      can_manage_group: role:administrators
+  - name: forge-agents
+    description: Identités d'agents persistantes de la Forge (conversationnelles, sans droit d'administration).
+    members: [castor, chimere]
+    permissions:
+      can_manage_group: role:administrators
