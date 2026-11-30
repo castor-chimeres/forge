@@ -20,11 +20,13 @@ identities:
 
   - id: forge-reconciler
     kind: automation
-    match: {bot_short_name: forge-reconciler}  # email forge-reconciler-bot@<realm host>
+    # Logical id forge-reconciler, adopted from the existing bot created with short name
+    # 'forge' (bot e-mails are immutable in Zulip; EXP-001 §7).
+    match: {bot_short_name: forge}             # email forge-bot@<realm host>
     full_name: Forge Reconciler
     bot_type: generic
     expected_role: administrator
-    credentials: forge-reconciler.zuliprc
+    credentials: forge.zuliprc
     subscriptions: []                          # administration only, reads no conversation
     profile:
       purpose: Applique la configuration déclarative de l'espace. Jamais utilisé par un agent conversationnel.

@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 import requests
+import yaml
 
 pytestmark = [
     pytest.mark.integration,
@@ -31,6 +32,7 @@ pytestmark = [
 
 CRED_DIR = Path(os.environ.get("FORGE_ZULIP_CREDENTIALS_DIR", "~/.config/castor-forge/zulip")).expanduser()
 SITE = "https://zulip.localhost"
+IDENTITIES = Path(__file__).resolve().parents[3] / "infrastructure" / "zulip" / "identities.yaml"
 PROBE = f"exp001-probe-{time.strftime('%Y%m%d%H%M%S')}"
 
 
@@ -38,8 +40,10 @@ class Raw:
     """Bare HTTP session for one identity. Strict TLS, no forge_zulip code."""
 
     def __init__(self, identity: str):
+        # Plain YAML read (not forge_zulip) to find the identity's credentials file.
+        decl = {i["id"]: i for i in yaml.safe_load(IDENTITIES.read_text())["identities"]}
         cp = configparser.ConfigParser()
-        cp.read(CRED_DIR / f"{identity}.zuliprc")
+        assert cp.read(CRED_DIR / decl[identity]["credentials"]), f"missing credentials for {identity}"
         self.email = cp["api"]["email"]
         self.s = requests.Session()
         self.s.auth = (cp["api"]["email"], cp["api"]["key"])

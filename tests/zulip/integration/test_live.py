@@ -47,7 +47,7 @@ def agent(identity, *args):
 @pytest.fixture(scope="module")
 def admin():
     desired = cfg.load(CONFIG)
-    creds = zc.load_zuliprc(zc.credentials_dir(desired.organization) / "forge-reconciler.zuliprc")
+    creds = zc.load_zuliprc(zc.credentials_dir(desired.organization) / str(desired.identity("forge-reconciler").credentials))
     return zc.Zulip(zc.HttpTransport(creds, ca_bundle=zc.resolve_ca_bundle(None)), read_only=False)
 
 
@@ -94,7 +94,7 @@ def test_deliberate_drift_is_detected_then_repaired(admin):
 
 def test_authentication_failure_is_explicit(tmp_path):
     bad = tmp_path / "bad.zuliprc"
-    bad.write_text("[api]\nemail=forge-reconciler-bot@zulip.localhost\nkey=" + "x" * 32 +
+    bad.write_text("[api]\nemail=forge-bot@zulip.localhost\nkey=" + "x" * 32 +
                    "\nsite=https://zulip.localhost\n")
     bad.chmod(0o600)
     r = run("plan", "--credentials", str(bad))

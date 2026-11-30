@@ -17,7 +17,7 @@ SYSTEM_GROUPS = ["role:nobody", "role:owners", "role:administrators", "role:mode
 
 
 class FakeZulip:
-    def __init__(self, *, feature_level: int = 517, me_email: str = "forge-reconciler-bot@zulip.localhost",
+    def __init__(self, *, feature_level: int = 517, me_email: str = "forge-bot@zulip.localhost",
                  with_bots: bool = True):
         self.feature_level = feature_level
         self.auth_ok = True
@@ -40,7 +40,7 @@ class FakeZulip:
                 "bot_type": None, "role": 100, "is_active": True},
         }
         if with_bots:
-            self.add_bot(20, "forge-reconciler", "Forge Reconciler", role=200)
+            self.add_bot(20, "forge", "Forge Reconciler", role=200)
             self.add_bot(21, "castor", "Castor")
             self.add_bot(22, "chimere", "Chimère")
         self.me_id = next(u["user_id"] for u in self.users.values() if u["email"] == me_email)
