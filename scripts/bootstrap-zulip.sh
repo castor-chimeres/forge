@@ -4,6 +4,13 @@ umask 077
 [[ $EUID != 0 ]] || { echo "Run as your regular Docker-enabled user, not root." >&2; exit 1; }
 for cmd in docker git curl openssl sha256sum; do command -v "$cmd" >/dev/null || { echo "Missing prerequisite: $cmd" >&2; exit 1; }; done
 docker info >/dev/null || { echo "Docker daemon unavailable or access denied." >&2; exit 1; }
+host=zulip.localhost
+ca_script="$(cd "$(dirname "$0")" && pwd)/zulip-local-ca.sh"
+[[ -x "$ca_script" ]] || { echo "Missing $ca_script" >&2; exit 1; }
+# Python/requests resolve *.localhost through /etc/hosts only; Zulip listens on 127.0.0.1.
+getent ahosts "$host" | grep -q '^127\.0\.0\.1' || {
+  echo "$host must resolve to 127.0.0.1. Add it once (manual, needs sudo):" >&2
+  echo "  echo '127.0.0.1 $host' | sudo tee -a /etc/hosts" >&2; exit 1; }
 version=v5.6.0
 if ! docker compose version >/dev/null 2>&1; then
   case "$(uname -m)" in x86_64|aarch64) arch="$(uname -m)";; *) echo "Unsupported architecture"; exit 1;; esac
@@ -54,9 +61,9 @@ secrets:
 services:
   zulip:
     environment:
-      SETTING_EXTERNAL_HOST: "localhost"
+      SETTING_EXTERNAL_HOST: "$host"
       SETTING_ZULIP_ADMINISTRATOR: "$admin"
-      CERTIFICATES: "self-signed"
+      CERTIFICATES: "manual"
     ports: !override
       - "127.0.0.1:443:443"
 EOF
@@ -65,6 +72,10 @@ dc() { docker compose -p forge-zulip "$@"; }
 dc config --quiet
 if [[ ! -f "$state/initialized" ]]; then
   dc pull
+  if grep -q 'CERTIFICATES: "manual"' compose.override.yaml; then
+    "$ca_script" issue      # local CA + certificate for $host (kept in $state/tls, never in Git)
+    "$ca_script" install    # copied into the zulip volume before the first start
+  fi
   dc run --rm zulip app:init
   touch "$state/initialized"
 fi
@@ -75,5 +86,11 @@ if [[ ! -f "$state/realm-link-generated" ]]; then
   dc exec -T -u zulip zulip /home/zulip/deployments/current/manage.py generate_realm_creation_link
   touch "$state/realm-link-generated"
 fi
-echo "Zulip: https://localhost (self-signed certificate; local MVP only)."
+if grep -q 'CERTIFICATES: "manual"' compose.override.yaml; then
+  "$ca_script" verify
+else
+  echo "This instance still uses the docker-zulip self-signed certificate (no SAN for $host)." >&2
+  echo "Strict TLS will fail; migrate with: $ca_script migrate --apply" >&2
+fi
+echo "Zulip: https://$host (local CA; local use only)."
 echo "State: $state"
