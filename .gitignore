@@ -1,0 +1,11 @@
+# Credentials and secrets never go to Git (EXP-001)
+*.zuliprc
+zuliprc
+.env
+*.key
+*.pem
+# Python
+__pycache__/
+.pytest_cache/
+# Local evidence that may contain conversation content
+evidence/local/

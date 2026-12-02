@@ -1,0 +1,29 @@
+# EXP-001 — Zulip organization (declarative, adopted — never created by the reconciler).
+# Values observed during discovery on 2026-11-30 (Zulip 13.3, feature level 517).
+apiVersion: forge.castor-chimeres/v1alpha1
+kind: ZulipOrganization
+
+server:
+  # Canonical realm URL. TLS is always verified; a local CA can be supplied with
+  # ZULIP_CA_BUNDLE (see docs/experiments/EXP-001.md, "TLS").
+  url: https://zulip.localhost
+  # Lowest feature level on which every managed mechanism was verified.
+  # The reconciler refuses to run below it (explicit "unsupported" failure).
+  min_feature_level: 517
+  verified_version: "13.3"
+
+organization:
+  # Precondition only: apply refuses to run against another organization.
+  name: "Castor & Chimères"
+  # Observed, not managed (realm settings are out of EXP-001 apply scope).
+  observed:
+    invite_required: true
+    web_public_access_enabled: false
+
+# Credentials never live in Git. Each identity's zuliprc is resolved from
+# $FORGE_ZULIP_CREDENTIALS_DIR (default: ~/.config/castor-forge/zulip), mode 0600.
+credentials:
+  directory_env: FORGE_ZULIP_CREDENTIALS_DIR
+  default_directory: ~/.config/castor-forge/zulip
+  # Identity used by `make zulip-*` for administration. Never given to agents.
+  administrator_identity: forge-reconciler

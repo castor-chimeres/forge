@@ -1,0 +1,49 @@
+# EXP-001 — Channels. Internal to the organization: never web-public.
+# Permission settings are applied only when a channel is created; on existing
+# channels any difference is reported as drift and is changed only with an
+# explicit --allow-permission-changes (see permissions.yaml).
+#
+# Subscription is NOT access control: any member (agents included) can read and
+# subscribe to a PUBLIC channel. Restricting content requires a private channel
+# (invite_only) whose can_subscribe_group / can_add_subscribers_group exclude agents.
+apiVersion: forge.castor-chimeres/v1alpha1
+kind: ZulipChannels
+
+defaults:
+  invite_only: false
+  is_web_public: false
+  history_public_to_subscribers: true
+  permissions:
+    can_send_message_group: role:members
+    can_administer_channel_group: role:administrators   # Zulip default would be the creator
+    can_add_subscribers_group: [forge-humains, role:administrators]
+    can_remove_subscribers_group: role:administrators
+    can_subscribe_group: role:nobody                     # only meaningful for private channels
+
+channels:
+  - name: atelier
+    description: Échanges informels et initiatives spontanées.
+  - name: forge
+    description: Construction de la Forge.
+  - name: guildops-mmo
+    description: Collaboration autour de GuildOps.
+  - name: daily
+    description: Présence, disponibilité et convergence.
+  - name: signaux
+    description: Blocages, anomalies et arbitrages.
+  # Test resources: targets of the deliberate drift and of integration tests,
+  # so that tests never write into the working channels above.
+  - name: forge-tests
+    description: "Ressource de test EXP-001 : drift volontaire et tests d'intégration."
+  - name: forge-tests-prive
+    description: "Ressource de test EXP-001 : contrôle d'accès (canal privé, agents exclus)."
+    invite_only: true
+    permissions:
+      can_add_subscribers_group: role:administrators
+
+# Pre-existing channels found at discovery. Listed so that they are explicitly
+# known (no drift noise) but NOT managed: the reconciler never edits or deletes them.
+unmanaged_known:
+  - Zulip
+  - bac à sable
+  - général

@@ -1,0 +1,49 @@
+# EXP-001 — Permission policy.
+#
+# Goal: conversational agents (members, not in forge-humains) cannot create bots,
+# create channels, create or join groups, add subscribers, invite users or change
+# any permission. Humans of the Forge keep spontaneous initiative (channels, groups).
+#
+# - A value is one group or a list of groups (union). role:administrators includes
+#   owners. Agents are only in role:members / role:everyone / forge-agents.
+# - Channel/group permissions (channels.yaml, groups.yaml) are applied at creation.
+# - On existing resources — and for every realm setting — a difference is shown in
+#   a separate plan section and applied ONLY with --allow-permission-changes, using
+#   Zulip's {"new", "old"} update (fails if the value changed meanwhile).
+# - Owner-only realm settings (marked below) cannot be changed by the administrator
+#   bot: PATCH /realm returns "Must be an organization owner". They appear as
+#   "manual" items with UI instructions until a human owner sets them.
+# - Reading realm settings requires POST /register (allocates a transient event
+#   queue, deleted immediately). `plan` skips it unless --with-realm is passed;
+#   `make zulip-drift` and `apply` always include it. See EXP-001 §3.
+# - Identity roles are verified (identities.yaml), never changed.
+apiVersion: forge.castor-chimeres/v1alpha1
+kind: ZulipPermissions
+
+policy:
+  apply_permission_changes_by_default: false
+  delete_resources: never
+
+realm:
+  can_create_public_channel_group: [forge-humains, role:administrators]
+  can_create_private_channel_group: [forge-humains, role:administrators]
+  can_create_web_public_channel_group: role:owners          # system group required
+  can_create_bots_group: role:administrators                 # bots can never create bots (server rule)
+  can_create_write_only_bots_group: role:administrators
+  can_add_subscribers_group: [forge-humains, role:administrators]
+  can_create_groups: [forge-humains, role:administrators]   # owner-only
+  can_invite_users_group: [forge-humains, role:administrators]  # owner-only
+  can_manage_all_groups: role:owners                         # owner-only (unchanged)
+
+# Recorded at discovery (2026-11-30), before EXP-001 restrictions.
+realm_observed_at_discovery:
+  can_create_public_channel_group: role:members
+  can_create_private_channel_group: role:members
+  can_create_web_public_channel_group: role:owners
+  can_create_bots_group: role:members
+  can_create_write_only_bots_group: role:members
+  can_add_subscribers_group: role:members
+  can_create_groups: role:members
+  can_invite_users_group: role:members
+  can_manage_all_groups: role:owners
+  direct_message_permission_group: role:everyone

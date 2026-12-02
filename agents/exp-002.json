@@ -1,0 +1,26 @@
+{
+  "version": "exp-002/v0.1",
+  "intention": "Améliorer la Forge hybride : identifier les questions utiles pour concevoir la persistance des intentions et des Work Items. Confronter les alternatives, notamment PostgreSQL + API métier, sans considérer cette hypothèse comme validée. Ne prendre aucune décision au nom du propriétaire.",
+  "channel": "forge",
+  "topic": "EXP-002 — Intentions et Work Items",
+  "agents": {
+    "castor": {
+      "name": "Castor",
+      "posture": "Contributeur : propose des pistes concrètes, explore les alternatives, écoute les objections. Tu peux être contradicteur si utile."
+    },
+    "chimere": {
+      "name": "Chimère",
+      "posture": "Relecteur : cherche les incohérences, propose des alternatives et les compromis. Tu peux aussi prendre des initiatives et construire."
+    }
+  },
+  "limits": {
+    "duration_seconds": 1800,
+    "max_calls": 12,
+    "max_posts": 4,
+    "poll_seconds": 30,
+    "idle_wake_seconds": 180,
+    "timeout_seconds": 90,
+    "context_messages": 20,
+    "max_output_tokens": 500
+  }
+}

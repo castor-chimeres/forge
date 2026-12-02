@@ -1,0 +1,25 @@
+# EXP-001 — User groups. Membership is additive: missing members are added,
+# extra members are reported as drift and never removed automatically.
+#
+# forge-humains grants channel/group creation (permissions.yaml): nobody may
+# join it by themselves and only administrators may add members, otherwise an
+# agent could escalate. Zulip's defaults (can_manage_group / can_add_members_group
+# = group creator) would make the reconciler bot the sole manager: overridden.
+apiVersion: forge.castor-chimeres/v1alpha1
+kind: ZulipGroups
+
+defaults: &locked
+  can_manage_group: role:administrators
+  can_add_members_group: role:administrators
+  can_remove_members_group: role:administrators
+  can_join_group: role:nobody
+
+groups:
+  - name: forge-humains
+    description: Humains contributeurs de la Forge (droit d'initiative sur canaux et groupes).
+    members: [owner]
+    permissions: *locked
+  - name: forge-agents
+    description: Identités d'agents persistantes de la Forge (conversationnelles, sans droit d'administration).
+    members: [castor, chimere]
+    permissions: *locked
